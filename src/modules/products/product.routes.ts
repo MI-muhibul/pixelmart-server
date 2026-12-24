@@ -1,12 +1,57 @@
 import { Router } from "express";
 import { ObjectId } from "mongodb";
+import { z } from "zod";
 import { getCollections } from "../../config/db.js";
+import { assertOwnership, verifySeller, verifyToken } from "../../middlewares/auth.js";
 import { AppError } from "../../middlewares/errorHandler.js";
 import { buildProductCatalogQuery } from "./product.query.js";
+import { uploadProductFile } from "./product.storage.js";
 
 export const productRouter = Router();
 
 const PUBLIC_PROJECTION = { storageKey: 0 };
+
+const createProductSchema = z.object({
+  name: z.string().trim().min(3).max(120),
+  category: z.string().trim().min(2).max(60),
+  shortDescription: z.string().trim().min(10).max(240),
+  fullDescription: z.string().trim().min(20).max(5000),
+  thumbnail: z.string().trim().url("Thumbnail must be a valid URL"),
+  previewImages: z.array(z.string().trim().url()).optional().default([]),
+  price: z.coerce.number().positive("Regular price must be greater than 0"),
+  discountPrice: z.coerce.number().nonnegative().optional().nullable(),
+  tags: z.array(z.string().trim().min(1)).optional().default([]),
+  fileType: z.string().trim().min(1).max(30),
+  fileSize: z.string().trim().min(1).max(30),
+  storageKey: z.string().trim().min(1).optional(),
+});
+
+const updateProductSchema = createProductSchema.partial();
+
+function parseStringArray(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((item) => String(item).trim()).filter(Boolean);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return parsed.map((item) => String(item).trim()).filter(Boolean);
+        }
+      } catch {
+        // Fallback to comma-separated parsing.
+      }
+    }
+    return trimmed
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
 
 productRouter.get("/", async (req, res, next) => {
   try {
@@ -161,6 +206,177 @@ productRouter.get("/reviews/highlights", async (_req, res, next) => {
       .toArray();
 
     res.json({ success: true, data: items });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Seller routes MUST be registered before /:id
+productRouter.get("/seller/mine", verifyToken, verifySeller, async (req, res, next) => {
+  try {
+    const { products } = getCollections();
+    const statusFilter = typeof req.query.status === "string" ? req.query.status.trim() : "";
+    const filter: Record<string, unknown> = { sellerId: req.user!.id };
+    if (statusFilter && statusFilter !== "all") {
+      filter.status = statusFilter;
+    }
+
+    const items = await products.find(filter).sort({ createdAt: -1 }).toArray();
+    res.json({ success: true, data: items });
+  } catch (error) {
+    next(error);
+  }
+});
+
+productRouter.post(
+  "/",
+  verifyToken,
+  verifySeller,
+  uploadProductFile.single("productFile"),
+  async (req, res, next) => {
+    try {
+      const normalizedBody = {
+        ...req.body,
+        previewImages: parseStringArray(req.body.previewImages),
+        tags: parseStringArray(req.body.tags),
+        discountPrice:
+          req.body.discountPrice === "" || req.body.discountPrice === undefined
+            ? null
+            : req.body.discountPrice,
+      };
+
+      const parsed = createProductSchema.safeParse(normalizedBody);
+      if (!parsed.success) {
+        throw new AppError(400, "Invalid product payload.", parsed.error.flatten());
+      }
+
+      const data = parsed.data;
+      if (data.discountPrice !== null && data.discountPrice !== undefined && data.discountPrice >= data.price) {
+        throw new AppError(400, "Discount price must be lower than regular price.");
+      }
+
+      const storageKey = req.file?.filename ?? data.storageKey;
+      if (!storageKey) {
+        throw new AppError(400, "A digital product file upload is required.");
+      }
+
+      const { products } = getCollections();
+      const now = new Date();
+      const doc = {
+        name: data.name,
+        category: data.category,
+        shortDescription: data.shortDescription,
+        description: data.shortDescription,
+        fullDescription: data.fullDescription,
+        thumbnail: data.thumbnail,
+        previewImages: data.previewImages,
+        price: data.price,
+        discountPrice: data.discountPrice ?? null,
+        tags: data.tags,
+        fileType: data.fileType.toUpperCase(),
+        fileSize: data.fileSize,
+        storageKey,
+        sellerId: req.user!.id,
+        sellerName: req.user!.name,
+        status: "pending", // Sellers can never self-approve
+        rejectionReason: null,
+        totalSales: 0,
+        averageRating: 0,
+        reviewCount: 0,
+        isFeatured: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const result = await products.insertOne(doc);
+      res.status(201).json({
+        success: true,
+        message: "Product submitted for Admin approval.",
+        data: { _id: result.insertedId, ...doc, storageKey: undefined },
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+productRouter.patch("/:id", verifyToken, verifySeller, async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    if (!ObjectId.isValid(id)) {
+      throw new AppError(400, "Invalid product ID.");
+    }
+
+    const { products } = getCollections();
+    const existing = await products.findOne({ _id: new ObjectId(id) });
+    if (!existing) {
+      throw new AppError(404, "Product not found.");
+    }
+
+    assertOwnership(req, String(existing.sellerId));
+
+    const parsed = updateProductSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(400, "Invalid product update payload.", parsed.error.flatten());
+    }
+
+    const updates: Record<string, unknown> = {
+      ...parsed.data,
+      updatedAt: new Date(),
+    };
+    if (parsed.data.shortDescription) {
+      updates.description = parsed.data.shortDescription;
+    }
+    if (parsed.data.fileType) {
+      updates.fileType = parsed.data.fileType.toUpperCase();
+    }
+
+    // Major edits on an approved product return it to pending for re-approval.
+    const majorFields = ["name", "fullDescription", "price", "fileType", "storageKey"];
+    const hasMajorChange = majorFields.some((field) => field in updates);
+    if (hasMajorChange && existing.status === "approved") {
+      updates.status = "pending";
+      updates.rejectionReason = null;
+    }
+
+    const updated = await products.findOneAndUpdate(
+      { _id: new ObjectId(id) },
+      { $set: updates },
+      { returnDocument: "after", projection: PUBLIC_PROJECTION },
+    );
+
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+productRouter.delete("/:id", verifyToken, verifySeller, async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    if (!ObjectId.isValid(id)) {
+      throw new AppError(400, "Invalid product ID.");
+    }
+
+    const { products } = getCollections();
+    const existing = await products.findOne({ _id: new ObjectId(id) });
+    if (!existing) {
+      throw new AppError(404, "Product not found.");
+    }
+
+    assertOwnership(req, String(existing.sellerId));
+
+    if (req.query.archive === "true") {
+      await products.updateOne(
+        { _id: new ObjectId(id) },
+        { $set: { status: "archived", updatedAt: new Date() } },
+      );
+      res.json({ success: true, message: "Product archived." });
+      return;
+    }
+
+    await products.deleteOne({ _id: new ObjectId(id) });
+    res.json({ success: true, message: "Product deleted." });
   } catch (error) {
     next(error);
   }
