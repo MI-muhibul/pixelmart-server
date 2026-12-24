@@ -6,6 +6,8 @@ import morgan from "morgan";
 import { env } from "./config/env.js";
 import { globalErrorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 import { getAuth } from "./modules/auth/auth.config.js";
+import { categoryRouter } from "./modules/categories/category.routes.js";
+import { productRouter } from "./modules/products/product.routes.js";
 import { userRouter } from "./modules/users/user.routes.js";
 
 export function createApp() {
@@ -57,6 +59,8 @@ export function createApp() {
   });
 
   app.use("/api/users", userRouter);
+  app.use("/api/categories", categoryRouter);
+  app.use("/api/products", productRouter);
 
   app.use(notFoundHandler);
   app.use(globalErrorHandler);
