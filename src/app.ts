@@ -1,9 +1,11 @@
+import { toNodeHandler } from "better-auth/node";
 import cors from "cors";
 import express from "express";
 import helmet from "helmet";
 import morgan from "morgan";
 import { env } from "./config/env.js";
 import { globalErrorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
+import { getAuth } from "./modules/auth/auth.config.js";
 
 export function createApp() {
   const app = express();
@@ -27,6 +29,20 @@ export function createApp() {
   );
 
   app.use(morgan(env.NODE_ENV === "production" ? "combined" : "dev"));
+
+  // Mount Better Auth before express.json() so its request stream stays intact.
+  app.all("/api/auth/*splat", (req, res, next) => {
+    if (!env.MONGODB_URI) {
+      res.status(503).json({
+        success: false,
+        message: "Database not configured. Set MONGODB_URI to enable authentication.",
+      });
+      return;
+    }
+    const handler = toNodeHandler(getAuth());
+    return handler(req, res).catch(next);
+  });
+
   app.use(express.json({ limit: "2mb" }));
   app.use(express.urlencoded({ extended: true }));
 
