@@ -6,6 +6,7 @@ import morgan from "morgan";
 import { env } from "./config/env.js";
 import { globalErrorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 import { getAuth } from "./modules/auth/auth.config.js";
+import { userRouter } from "./modules/users/user.routes.js";
 
 export function createApp() {
   const app = express();
@@ -54,6 +55,8 @@ export function createApp() {
       timestamp: new Date().toISOString(),
     });
   });
+
+  app.use("/api/users", userRouter);
 
   app.use(notFoundHandler);
   app.use(globalErrorHandler);
