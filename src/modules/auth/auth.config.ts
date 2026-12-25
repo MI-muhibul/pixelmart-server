@@ -101,6 +101,12 @@ function createBetterAuth() {
         }
       }),
     },
+    advanced: {
+      defaultCookieAttributes:
+        env.NODE_ENV === "production"
+          ? { sameSite: "none", secure: true, httpOnly: true }
+          : { sameSite: "lax", secure: false, httpOnly: true },
+    },
     plugins: [jwt(), bearer()],
   });
 }
