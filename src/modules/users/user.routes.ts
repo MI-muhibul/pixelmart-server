@@ -2,7 +2,7 @@ import { Router } from "express";
 import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { getCollections } from "../../config/db.js";
-import { verifyBuyer, verifyToken } from "../../middlewares/auth.js";
+import { verifyBuyer, verifySeller, verifyToken } from "../../middlewares/auth.js";
 import { AppError } from "../../middlewares/errorHandler.js";
 
 export const updateProfileSchema = z
@@ -161,6 +161,125 @@ userRouter.post("/seller-application", verifyToken, verifyBuyer, async (req, res
       success: true,
       message: "Seller application submitted for Admin review.",
       data: sellerApplication,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Optional 1: Wishlist (embedded on user document)
+userRouter.get("/wishlist", verifyToken, async (req, res, next) => {
+  try {
+    const { user, products } = getCollections();
+    const userId = req.user!.id;
+    const doc =
+      (await user.findOne({ id: userId })) ??
+      (ObjectId.isValid(userId) ? await user.findOne({ _id: new ObjectId(userId) }) : null);
+
+    const wishlistIds = Array.isArray(doc?.wishlist) ? doc.wishlist.map(String) : [];
+    const objectIds = wishlistIds
+      .filter((id) => ObjectId.isValid(id))
+      .map((id) => new ObjectId(id));
+
+    if (objectIds.length === 0) {
+      res.json({ success: true, data: [] });
+      return;
+    }
+
+    const items = await products
+      .find({ _id: { $in: objectIds }, status: "approved" }, { projection: { storageKey: 0 } })
+      .toArray();
+    res.json({ success: true, data: items });
+  } catch (error) {
+    next(error);
+  }
+});
+
+userRouter.post("/wishlist/:productId", verifyToken, async (req, res, next) => {
+  try {
+    const productId = String(req.params.productId);
+    if (!ObjectId.isValid(productId)) {
+      throw new AppError(400, "Invalid product ID.");
+    }
+
+    const { products, user } = getCollections();
+    const product = await products.findOne({ _id: new ObjectId(productId), status: "approved" });
+    if (!product) {
+      throw new AppError(404, "Approved product not found.");
+    }
+
+    const userId = req.user!.id;
+    const filter = ObjectId.isValid(userId)
+      ? { $or: [{ id: userId }, { _id: new ObjectId(userId) }] }
+      : { id: userId };
+
+    await user.updateOne(filter, {
+      $addToSet: { wishlist: productId },
+      $set: { updatedAt: new Date() },
+    });
+
+    res.json({ success: true, message: "Added to wishlist." });
+  } catch (error) {
+    next(error);
+  }
+});
+
+userRouter.delete("/wishlist/:productId", verifyToken, async (req, res, next) => {
+  try {
+    const productId = String(req.params.productId);
+    const { user } = getCollections();
+    const userId = req.user!.id;
+    const filter = ObjectId.isValid(userId)
+      ? { $or: [{ id: userId }, { _id: new ObjectId(userId) }] }
+      : { id: userId };
+
+    await user.updateOne(filter, {
+      $pull: { wishlist: productId } as never,
+      $set: { updatedAt: new Date() },
+    });
+
+    res.json({ success: true, message: "Removed from wishlist." });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Optional 4: Seller Verification (embedded on user document)
+userRouter.post("/seller-verification", verifyToken, verifySeller, async (req, res, next) => {
+  try {
+    const parsed = z
+      .object({
+        portfolioProof: z.string().trim().min(5, "Provide a valid portfolio URL or proof"),
+        notes: z.string().trim().max(500).optional().default(""),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(400, "Invalid verification payload.", parsed.error.flatten());
+    }
+
+    const { user } = getCollections();
+    const userId = req.user!.id;
+    const filter = ObjectId.isValid(userId)
+      ? { $or: [{ id: userId }, { _id: new ObjectId(userId) }] }
+      : { id: userId };
+
+    const verification = {
+      portfolioProof: parsed.data.portfolioProof,
+      notes: parsed.data.notes,
+      status: "pending",
+      rejectionReason: null,
+      submittedAt: new Date(),
+      reviewedAt: null,
+    };
+
+    await user.updateOne(filter, {
+      $set: { sellerVerification: verification, updatedAt: new Date() },
+    });
+
+    res.status(201).json({
+      success: true,
+      message: "Verification request submitted for Admin review.",
+      data: verification,
     });
   } catch (error) {
     next(error);

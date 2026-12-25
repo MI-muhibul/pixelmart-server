@@ -478,3 +478,79 @@ adminRouter.delete("/reviews/:id", async (req, res, next) => {
     next(error);
   }
 });
+
+// 7. Seller Verification Moderation (Optional 4)
+adminRouter.get("/seller-verifications", async (_req, res, next) => {
+  try {
+    const { user } = getCollections();
+    const items = await user
+      .find(
+        { sellerVerification: { $ne: null } },
+        { projection: { id: 1, name: 1, email: 1, sellerVerification: 1 } },
+      )
+      .sort({ "sellerVerification.submittedAt": -1 })
+      .toArray();
+
+    res.json({
+      success: true,
+      data: items.map((u) => ({ ...u, id: String(u.id ?? u._id) })),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+adminRouter.patch("/seller-verifications/:id", async (req, res, next) => {
+  try {
+    const parsed = z
+      .object({
+        action: z.enum(["approve", "reject"]),
+        reason: z.string().optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(400, "Invalid action.");
+    }
+
+    const { user } = getCollections();
+    const target = await user.findOne(userIdFilter(String(req.params.id)));
+    if (!target || !target.sellerVerification) {
+      throw new AppError(404, "Verification request not found.");
+    }
+
+    if (parsed.data.action === "reject") {
+      const reason = validateRejectionReason(parsed.data.reason);
+      if (!reason) {
+        throw new AppError(400, "A rejection reason (min 5 characters) is required.");
+      }
+      await user.updateOne(
+        { _id: target._id },
+        {
+          $set: {
+            "sellerVerification.status": "rejected",
+            "sellerVerification.rejectionReason": reason,
+            "sellerVerification.reviewedAt": new Date(),
+            updatedAt: new Date(),
+          },
+        },
+      );
+      res.json({ success: true, message: "Seller verification rejected." });
+      return;
+    }
+
+    await user.updateOne(
+      { _id: target._id },
+      {
+        $set: {
+          "sellerVerification.status": "approved",
+          "sellerVerification.rejectionReason": null,
+          "sellerVerification.reviewedAt": new Date(),
+          updatedAt: new Date(),
+        },
+      },
+    );
+    res.json({ success: true, message: "Seller verification approved." });
+  } catch (error) {
+    next(error);
+  }
+});
