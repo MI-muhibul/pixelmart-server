@@ -11,6 +11,7 @@ import { orderRouter } from "./modules/orders/order.routes.js";
 import { paymentRouter, stripeWebhookHandler } from "./modules/payments/payment.routes.js";
 import { productRouter } from "./modules/products/product.routes.js";
 import { reviewRouter } from "./modules/reviews/review.routes.js";
+import { statsRouter } from "./modules/stats/stats.routes.js";
 import { userRouter } from "./modules/users/user.routes.js";
 
 export function createApp() {
@@ -74,6 +75,7 @@ export function createApp() {
   app.use("/api/orders", orderRouter);
   app.use("/api/payments", paymentRouter);
   app.use("/api/reviews", reviewRouter);
+  app.use("/api/stats", statsRouter);
 
   app.use(notFoundHandler);
   app.use(globalErrorHandler);
