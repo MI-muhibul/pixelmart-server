@@ -75,9 +75,16 @@ export async function ensureIndexes(db: Db): Promise<void> {
       { key: { isActive: 1 }, name: "categories_active" },
     ]),
 
+    // Users: Better Auth id lookup + Admin role/status filtering
+    db.collection("user").createIndexes([
+      { key: { id: 1 }, name: "user_id_idx" },
+      { key: { role: 1, status: 1 }, name: "user_role_status_idx" },
+    ]),
+
     // Orders: buyer purchases, seller sales aggregations, admin status filters
     db.collection("orders").createIndexes([
       { key: { buyerId: 1, createdAt: -1 }, name: "orders_buyer_recent" },
+      { key: { buyerId: 1, paymentStatus: 1, createdAt: -1 }, name: "orders_buyer_paid_recent" },
       { key: { "items.sellerId": 1, paymentStatus: 1 }, name: "orders_seller_paid" },
       { key: { status: 1, createdAt: -1 }, name: "orders_status_recent" },
     ]),
@@ -89,10 +96,11 @@ export async function ensureIndexes(db: Db): Promise<void> {
       { key: { status: 1, validatedAt: -1 }, name: "payments_status_date" },
     ]),
 
-    // Reviews: enforce 1 review per buyer per product + buyer history
+    // Reviews: enforce 1 review per buyer per product + buyer/recent history
     db.collection("reviews").createIndexes([
       { key: { productId: 1, buyerId: 1 }, name: "reviews_product_buyer_unique", unique: true },
       { key: { buyerId: 1, createdAt: -1 }, name: "reviews_buyer_recent" },
+      { key: { createdAt: -1 }, name: "reviews_recent" },
     ]),
   ]);
 }
