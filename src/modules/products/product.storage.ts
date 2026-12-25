@@ -4,7 +4,9 @@ import path from "node:path";
 import multer from "multer";
 import { AppError } from "../../middlewares/errorHandler.js";
 
-export const PRIVATE_UPLOAD_DIR = path.resolve(process.cwd(), "private_uploads");
+export const PRIVATE_UPLOAD_DIR = process.env.VERCEL
+  ? path.join("/tmp", "private_uploads")
+  : path.resolve(process.cwd(), "private_uploads");
 
 const ALLOWED_EXTENSIONS = new Set([
   ".zip",
