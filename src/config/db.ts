@@ -84,7 +84,7 @@ export async function ensureIndexes(db: Db): Promise<void> {
     // Orders: buyer purchases, seller sales aggregations, admin status filters
     db.collection("orders").createIndexes([
       { key: { buyerId: 1, createdAt: -1 }, name: "orders_buyer_recent" },
-      { key: { buyerId: 1, paymentStatus: 1, createdAt: -1 }, name: "orders_buyer_paid_recent" },
+      { key: { buyerId: 1, createdAt: -1, paymentStatus: 1 }, name: "orders_buyer_paid_recent" },
       { key: { "items.sellerId": 1, paymentStatus: 1 }, name: "orders_seller_paid" },
       { key: { status: 1, createdAt: -1 }, name: "orders_status_recent" },
     ]),
