@@ -14,25 +14,28 @@ async function ensureSeedUser(params: {
 }) {
   const { user } = getCollections();
   const existing = await user.findOne({ email: params.email });
+
+  let userId: string;
   if (existing) {
-    return String(existing.id ?? existing._id);
+    userId = String(existing.id ?? existing._id);
+  } else {
+    const auth = getAuth();
+    const created = await auth.api.signUpEmail({
+      body: {
+        name: params.name,
+        email: params.email,
+        password: params.password,
+        image: params.image,
+      },
+    });
+    userId = String(created.user.id);
   }
 
-  const auth = getAuth();
-  const created = await auth.api.signUpEmail({
-    body: {
-      name: params.name,
-      email: params.email,
-      password: params.password,
-      image: params.image,
-    },
-  });
-
-  const userId = String(created.user.id);
   await user.updateOne(
-    { id: userId },
+    { email: params.email },
     {
       $set: {
+        id: userId,
         role: params.role,
         status: "active",
         bio: params.bio,
