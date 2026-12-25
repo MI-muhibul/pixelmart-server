@@ -2,7 +2,8 @@
 
 Express 5 + TypeScript + MongoDB modular backend for **PixelMart**, a multi-vendor digital product marketplace.
 
-- **Live API URL:** `https://pixelmart-server.onrender.com` *(update after deployment)*
+- **Live API URL:** https://pixelmart-server-cyan.vercel.app
+- **Live Client URL:** https://pixelmart-client-umber.vercel.app
 - **Client Repository:** https://github.com/MI-muhibul/pixelmart-client
 
 ## Key Features
