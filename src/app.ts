@@ -6,6 +6,7 @@ import morgan from "morgan";
 import { env } from "./config/env.js";
 import { globalErrorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 import { adminRouter } from "./modules/admin/admin.routes.js";
+import { aiRouter } from "./modules/ai/ai.routes.js";
 import { getAuth } from "./modules/auth/auth.config.js";
 import { categoryRouter } from "./modules/categories/category.routes.js";
 import { orderRouter } from "./modules/orders/order.routes.js";
@@ -78,6 +79,7 @@ export function createApp() {
   app.use("/api/reviews", reviewRouter);
   app.use("/api/stats", statsRouter);
   app.use("/api/admin", adminRouter);
+  app.use("/api/ai", aiRouter);
 
   app.use(notFoundHandler);
   app.use(globalErrorHandler);
