@@ -33,7 +33,7 @@ function getStripeClient(): Stripe {
 async function completePaidOrder(params: {
   orderId: string;
   transactionId: string;
-  gateway: "stripe";
+  gateway: "stripe" | "sslcommerz";
   amount: number;
   gatewayDetails: Record<string, unknown>;
 }) {
@@ -283,4 +283,238 @@ paymentRouter.post("/verify", verifyToken, async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+// SSLCommerz Payment Gateway (Init, Validation, Success, Fail, Cancel, IPN)
+function getSslCommerzBaseUrl(): string {
+  return env.SSLCOMMERZ_IS_LIVE === "true"
+    ? "https://securepay.sslcommerz.com"
+    : "https://sandbox.sslcommerz.com";
+}
+
+async function validateSslCommerzTransaction(valId: string) {
+  const baseUrl = getSslCommerzBaseUrl();
+  const params = new URLSearchParams({
+    val_id: valId,
+    store_id: env.SSLCOMMERZ_STORE_ID,
+    store_passwd: env.SSLCOMMERZ_STORE_PASSWORD,
+    format: "json",
+  });
+  const response = await fetch(`${baseUrl}/validator/api/validationserverAPI.php?${params.toString()}`);
+  if (!response.ok) {
+    throw new Error(`SSLCommerz validation request failed (${response.status})`);
+  }
+  return response.json() as Promise<Record<string, unknown>>;
+}
+
+paymentRouter.post("/sslcommerz/init", verifyToken, async (req, res, next) => {
+  try {
+    if (!env.SSLCOMMERZ_STORE_ID || !env.SSLCOMMERZ_STORE_PASSWORD) {
+      throw new AppError(
+        503,
+        "SSLCommerz is not configured on the server. Set SSLCOMMERZ_STORE_ID and SSLCOMMERZ_STORE_PASSWORD.",
+      );
+    }
+
+    const parsed = createCheckoutSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(400, "Invalid checkout payload.", parsed.error.flatten());
+    }
+
+    const uniqueIds = Array.from(new Set(parsed.data.productIds));
+    const invalidIds = uniqueIds.filter((id) => !ObjectId.isValid(id));
+    if (invalidIds.length > 0) {
+      throw new AppError(400, "One or more product IDs are invalid.");
+    }
+
+    const { products, orders } = getCollections();
+    const productDocs = await products
+      .find({
+        _id: { $in: uniqueIds.map((id) => new ObjectId(id)) },
+        status: "approved",
+      })
+      .toArray();
+
+    if (productDocs.length !== uniqueIds.length) {
+      throw new AppError(400, "Some selected products are unavailable or not approved.");
+    }
+
+    if (productDocs.some((p) => String(p.sellerId) === req.user!.id)) {
+      throw new AppError(400, "You cannot purchase your own product.");
+    }
+
+    const summary = calculateOrderFinancials(productDocs as unknown as PricedProductInput[]);
+    const now = new Date();
+    const orderObjectId = new ObjectId();
+    const orderId = String(orderObjectId);
+    const tranId = `PM_SSL_${orderId.slice(-8)}_${Date.now()}`;
+
+    await orders.insertOne({
+      _id: orderObjectId,
+      buyerId: req.user!.id,
+      buyerName: req.user!.name,
+      buyerEmail: req.user!.email,
+      items: summary.items,
+      subtotal: summary.subtotal,
+      discountTotal: summary.discountTotal,
+      totalAmount: summary.finalAmount,
+      paymentStatus: "pending",
+      status: "pending",
+      gateway: "sslcommerz",
+      stripeSessionId: null,
+      transactionId: tranId,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const serverBase = env.BETTER_AUTH_URL.replace(/\/$/, "");
+    const formBody = new URLSearchParams({
+      store_id: env.SSLCOMMERZ_STORE_ID,
+      store_passwd: env.SSLCOMMERZ_STORE_PASSWORD,
+      total_amount: String(summary.finalAmount),
+      currency: "USD",
+      tran_id: tranId,
+      success_url: `${serverBase}/api/payments/sslcommerz/success`,
+      fail_url: `${serverBase}/api/payments/sslcommerz/fail`,
+      cancel_url: `${serverBase}/api/payments/sslcommerz/cancel`,
+      ipn_url: `${serverBase}/api/payments/sslcommerz/ipn`,
+      shipping_method: "NO",
+      product_name: summary.items.map((i) => i.productName).join(", ").slice(0, 200),
+      product_category: "Digital Assets",
+      product_profile: "non-physical-goods",
+      cus_name: req.user!.name || "PixelMart Buyer",
+      cus_email: req.user!.email,
+      cus_add1: "Digital Delivery",
+      cus_city: "Dhaka",
+      cus_country: "Bangladesh",
+      cus_phone: "01700000000",
+      value_a: orderId,
+    });
+
+    const sslRes = await fetch(`${getSslCommerzBaseUrl()}/gwprocess/v4/api.php`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: formBody.toString(),
+    });
+
+    const sslData = (await sslRes.json()) as {
+      status?: string;
+      GatewayPageURL?: string;
+      failedreason?: string;
+    };
+
+    if (!sslRes.ok || sslData.status !== "SUCCESS" || !sslData.GatewayPageURL) {
+      throw new AppError(
+        502,
+        sslData.failedreason || "Could not initialize SSLCommerz payment session.",
+      );
+    }
+
+    res.status(201).json({
+      success: true,
+      data: {
+        orderId,
+        tranId,
+        url: sslData.GatewayPageURL,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+paymentRouter.post("/sslcommerz/success", async (req, res) => {
+  const clientOrigin = env.CLIENT_URL.split(",")[0]?.trim() || "http://localhost:3000";
+  try {
+    const valId = String(req.body?.val_id ?? "");
+    const tranId = String(req.body?.tran_id ?? "");
+    const orderId = String(req.body?.value_a ?? "");
+
+    if (!valId || !orderId || !ObjectId.isValid(orderId)) {
+      res.redirect(`${clientOrigin}/payment/failed`);
+      return;
+    }
+
+    const validation = await validateSslCommerzTransaction(valId);
+    const status = String(validation.status ?? "");
+    if (status !== "VALID" && status !== "VALIDATED") {
+      res.redirect(`${clientOrigin}/payment/failed`);
+      return;
+    }
+
+    await completePaidOrder({
+      orderId,
+      transactionId: tranId || String(validation.tran_id ?? valId),
+      gateway: "sslcommerz",
+      amount: Number(validation.amount ?? 0),
+      gatewayDetails: {
+        valId,
+        status,
+        cardType: validation.card_type ?? null,
+        bankTranId: validation.bank_tran_id ?? null,
+      },
+    });
+
+    res.redirect(
+      `${clientOrigin}/payment/success?gateway=sslcommerz&orderId=${encodeURIComponent(orderId)}`,
+    );
+  } catch (error) {
+    console.error("[SSLCommerzSuccessError]", error);
+    res.redirect(`${clientOrigin}/payment/failed`);
+  }
+});
+
+paymentRouter.post("/sslcommerz/ipn", async (req, res) => {
+  try {
+    const valId = String(req.body?.val_id ?? "");
+    const tranId = String(req.body?.tran_id ?? "");
+    const orderId = String(req.body?.value_a ?? "");
+
+    if (!valId || !orderId || !ObjectId.isValid(orderId)) {
+      res.status(400).json({ received: false });
+      return;
+    }
+
+    const validation = await validateSslCommerzTransaction(valId);
+    const status = String(validation.status ?? "");
+    if (status === "VALID" || status === "VALIDATED") {
+      await completePaidOrder({
+        orderId,
+        transactionId: tranId || String(validation.tran_id ?? valId),
+        gateway: "sslcommerz",
+        amount: Number(validation.amount ?? 0),
+        gatewayDetails: { valId, status },
+      });
+    }
+    res.json({ received: true });
+  } catch (error) {
+    console.error("[SSLCommerzIpnError]", error);
+    res.status(400).json({ received: false });
+  }
+});
+
+paymentRouter.post("/sslcommerz/fail", async (req, res) => {
+  const clientOrigin = env.CLIENT_URL.split(",")[0]?.trim() || "http://localhost:3000";
+  const orderId = String(req.body?.value_a ?? "");
+  if (orderId && ObjectId.isValid(orderId)) {
+    const { orders } = getCollections();
+    await orders.updateOne(
+      { _id: new ObjectId(orderId), paymentStatus: "pending" },
+      { $set: { paymentStatus: "failed", status: "failed", updatedAt: new Date() } },
+    );
+  }
+  res.redirect(`${clientOrigin}/payment/failed`);
+});
+
+paymentRouter.post("/sslcommerz/cancel", async (req, res) => {
+  const clientOrigin = env.CLIENT_URL.split(",")[0]?.trim() || "http://localhost:3000";
+  const orderId = String(req.body?.value_a ?? "");
+  if (orderId && ObjectId.isValid(orderId)) {
+    const { orders } = getCollections();
+    await orders.updateOne(
+      { _id: new ObjectId(orderId), paymentStatus: "pending" },
+      { $set: { paymentStatus: "cancelled", status: "cancelled", updatedAt: new Date() } },
+    );
+  }
+  res.redirect(`${clientOrigin}/payment/cancelled`);
 });

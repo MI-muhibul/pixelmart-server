@@ -13,6 +13,9 @@ const envSchema = z.object({
   GOOGLE_CLIENT_SECRET: z.string().optional().default(""),
   STRIPE_SECRET_KEY: z.string().optional().default(""),
   STRIPE_WEBHOOK_SECRET: z.string().optional().default(""),
+  SSLCOMMERZ_STORE_ID: z.string().optional().default(""),
+  SSLCOMMERZ_STORE_PASSWORD: z.string().optional().default(""),
+  SSLCOMMERZ_IS_LIVE: z.string().optional().default("false"),
   GEMINI_API_KEY: z.string().optional().default(""),
 });
 
