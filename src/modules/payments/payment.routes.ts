@@ -1,0 +1,286 @@
+import { Router, type Request, type Response } from "express";
+import { ObjectId } from "mongodb";
+import Stripe from "stripe";
+import { z } from "zod";
+import { getCollections } from "../../config/db.js";
+import { env } from "../../config/env.js";
+import { verifyToken } from "../../middlewares/auth.js";
+import { AppError } from "../../middlewares/errorHandler.js";
+import { calculateOrderFinancials, type PricedProductInput } from "../orders/order.utils.js";
+
+const createCheckoutSchema = z.object({
+  productIds: z.array(z.string().min(1)).min(1, "Select at least one product"),
+});
+
+const verifyPaymentSchema = z.object({
+  sessionId: z.string().min(1, "Stripe session ID is required"),
+});
+
+function getStripeClient(): Stripe {
+  if (!env.STRIPE_SECRET_KEY) {
+    throw new AppError(
+      503,
+      "Stripe is not configured on the server. Set STRIPE_SECRET_KEY in environment variables.",
+    );
+  }
+  return new Stripe(env.STRIPE_SECRET_KEY);
+}
+
+/**
+ * Idempotently marks an order paid, records the payment audit entry,
+ * and increments totalSales on each purchased product.
+ */
+async function completePaidOrder(params: {
+  orderId: string;
+  transactionId: string;
+  gateway: "stripe";
+  amount: number;
+  gatewayDetails: Record<string, unknown>;
+}) {
+  const { orders, payments, products } = getCollections();
+  const orderObjectId = new ObjectId(params.orderId);
+
+  const transitioned = await orders.findOneAndUpdate(
+    { _id: orderObjectId, paymentStatus: { $ne: "paid" } },
+    {
+      $set: {
+        paymentStatus: "paid",
+        status: "completed",
+        transactionId: params.transactionId,
+        paidAt: new Date(),
+        updatedAt: new Date(),
+      },
+    },
+    { returnDocument: "after" },
+  );
+
+  const orderDoc = transitioned ?? (await orders.findOne({ _id: orderObjectId }));
+  if (!orderDoc) {
+    throw new AppError(404, "Order record not found.");
+  }
+
+  // Only increment sales and create payment record on the transition from unpaid -> paid
+  if (transitioned) {
+    const items = Array.isArray(orderDoc.items) ? orderDoc.items : [];
+    const productIds = items
+      .map((item) => String(item.productId))
+      .filter((id) => ObjectId.isValid(id))
+      .map((id) => new ObjectId(id));
+
+    if (productIds.length > 0) {
+      await products.updateMany(
+        { _id: { $in: productIds } },
+        { $inc: { totalSales: 1 }, $set: { updatedAt: new Date() } },
+      );
+    }
+
+    await payments.updateOne(
+      { transactionId: params.transactionId },
+      {
+        $setOnInsert: {
+          transactionId: params.transactionId,
+          orderId: orderObjectId,
+          buyerId: orderDoc.buyerId,
+          buyerEmail: orderDoc.buyerEmail,
+          gateway: params.gateway,
+          amount: params.amount,
+          currency: "USD",
+          status: "paid",
+          gatewayDetails: params.gatewayDetails,
+          validatedAt: new Date(),
+          createdAt: new Date(),
+        },
+      },
+      { upsert: true },
+    );
+  }
+
+  const payment = await payments.findOne(
+    { orderId: orderObjectId },
+    { projection: { gatewayDetails: 0 } },
+  );
+
+  return { order: orderDoc, payment };
+}
+
+export async function stripeWebhookHandler(req: Request, res: Response): Promise<void> {
+  try {
+    const stripe = getStripeClient();
+    const signature = req.headers["stripe-signature"];
+    if (!env.STRIPE_WEBHOOK_SECRET || typeof signature !== "string") {
+      res.status(400).send("Missing Stripe webhook secret or signature");
+      return;
+    }
+
+    const event = stripe.webhooks.constructEvent(
+      req.body as Buffer,
+      signature,
+      env.STRIPE_WEBHOOK_SECRET,
+    );
+
+    if (event.type === "checkout.session.completed") {
+      const session = event.data.object as Stripe.Checkout.Session;
+      const orderId = session.metadata?.orderId;
+      if (orderId && ObjectId.isValid(orderId) && session.payment_status === "paid") {
+        await completePaidOrder({
+          orderId,
+          transactionId: String(session.payment_intent ?? session.id),
+          gateway: "stripe",
+          amount: Number(((session.amount_total ?? 0) / 100).toFixed(2)),
+          gatewayDetails: {
+            sessionId: session.id,
+            paymentStatus: session.payment_status,
+            customerEmail: session.customer_details?.email ?? null,
+          },
+        });
+      }
+    }
+
+    res.json({ received: true });
+  } catch (err) {
+    console.error("[StripeWebhookError]", err);
+    res.status(400).send("Webhook signature verification failed");
+  }
+}
+
+export const paymentRouter = Router();
+
+paymentRouter.post("/create-checkout-session", verifyToken, async (req, res, next) => {
+  try {
+    const parsed = createCheckoutSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(400, "Invalid checkout payload.", parsed.error.flatten());
+    }
+
+    const uniqueIds = Array.from(new Set(parsed.data.productIds));
+    const invalidIds = uniqueIds.filter((id) => !ObjectId.isValid(id));
+    if (invalidIds.length > 0) {
+      throw new AppError(400, "One or more product IDs are invalid.");
+    }
+
+    const { products, orders } = getCollections();
+    const productDocs = await products
+      .find({
+        _id: { $in: uniqueIds.map((id) => new ObjectId(id)) },
+        status: "approved",
+      })
+      .toArray();
+
+    if (productDocs.length !== uniqueIds.length) {
+      throw new AppError(400, "Some selected products are unavailable or not approved.");
+    }
+
+    if (productDocs.some((p) => String(p.sellerId) === req.user!.id)) {
+      throw new AppError(400, "You cannot purchase your own product.");
+    }
+
+    const summary = calculateOrderFinancials(productDocs as unknown as PricedProductInput[]);
+    const now = new Date();
+
+    const orderDoc = {
+      buyerId: req.user!.id,
+      buyerName: req.user!.name,
+      buyerEmail: req.user!.email,
+      items: summary.items,
+      subtotal: summary.subtotal,
+      discountTotal: summary.discountTotal,
+      totalAmount: summary.finalAmount,
+      paymentStatus: "pending",
+      status: "pending",
+      gateway: "stripe",
+      stripeSessionId: null as string | null,
+      transactionId: null as string | null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const insertResult = await orders.insertOne(orderDoc);
+    const orderId = String(insertResult.insertedId);
+
+    const stripe = getStripeClient();
+    const clientOrigin = env.CLIENT_URL.split(",")[0]?.trim() || "http://localhost:3000";
+
+    const session = await stripe.checkout.sessions.create({
+      mode: "payment",
+      customer_email: req.user!.email,
+      line_items: summary.items.map((item) => ({
+        quantity: 1,
+        price_data: {
+          currency: "usd",
+          unit_amount: Math.round(item.unitPrice * 100),
+          product_data: {
+            name: item.productName,
+            ...(item.thumbnail ? { images: [item.thumbnail] } : {}),
+          },
+        },
+      })),
+      metadata: {
+        orderId,
+        buyerId: req.user!.id,
+      },
+      success_url: `${clientOrigin}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${clientOrigin}/payment/cancelled?orderId=${orderId}`,
+    });
+
+    await orders.updateOne(
+      { _id: insertResult.insertedId },
+      { $set: { stripeSessionId: session.id, updatedAt: new Date() } },
+    );
+
+    res.status(201).json({
+      success: true,
+      data: {
+        orderId,
+        sessionId: session.id,
+        url: session.url,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+paymentRouter.post("/verify", verifyToken, async (req, res, next) => {
+  try {
+    const parsed = verifyPaymentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(400, "Invalid payment verification request.", parsed.error.flatten());
+    }
+
+    const stripe = getStripeClient();
+    const session = await stripe.checkout.sessions.retrieve(parsed.data.sessionId);
+
+    if (session.metadata?.buyerId !== req.user!.id && req.user!.role !== "admin") {
+      throw new AppError(403, "You are not authorized to verify this payment session.");
+    }
+
+    const orderId = session.metadata?.orderId;
+    if (!orderId || !ObjectId.isValid(orderId)) {
+      throw new AppError(400, "Payment session is missing a valid order reference.");
+    }
+
+    if (session.payment_status !== "paid") {
+      throw new AppError(402, "Payment has not been completed yet.");
+    }
+
+    const verified = await completePaidOrder({
+      orderId,
+      transactionId: String(session.payment_intent ?? session.id),
+      gateway: "stripe",
+      amount: Number(((session.amount_total ?? 0) / 100).toFixed(2)),
+      gatewayDetails: {
+        sessionId: session.id,
+        paymentStatus: session.payment_status,
+        customerEmail: session.customer_details?.email ?? null,
+      },
+    });
+
+    res.json({
+      success: true,
+      message: "Payment verified successfully.",
+      data: verified,
+    });
+  } catch (error) {
+    next(error);
+  }
+});

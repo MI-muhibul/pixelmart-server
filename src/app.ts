@@ -7,6 +7,8 @@ import { env } from "./config/env.js";
 import { globalErrorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 import { getAuth } from "./modules/auth/auth.config.js";
 import { categoryRouter } from "./modules/categories/category.routes.js";
+import { orderRouter } from "./modules/orders/order.routes.js";
+import { paymentRouter, stripeWebhookHandler } from "./modules/payments/payment.routes.js";
 import { productRouter } from "./modules/products/product.routes.js";
 import { userRouter } from "./modules/users/user.routes.js";
 
@@ -46,6 +48,13 @@ export function createApp() {
     return handler(req, res).catch(next);
   });
 
+  // Stripe webhook requires raw Buffer body before express.json().
+  app.post(
+    "/api/payments/webhook",
+    express.raw({ type: "application/json" }),
+    stripeWebhookHandler,
+  );
+
   app.use(express.json({ limit: "2mb" }));
   app.use(express.urlencoded({ extended: true }));
 
@@ -61,6 +70,8 @@ export function createApp() {
   app.use("/api/users", userRouter);
   app.use("/api/categories", categoryRouter);
   app.use("/api/products", productRouter);
+  app.use("/api/orders", orderRouter);
+  app.use("/api/payments", paymentRouter);
 
   app.use(notFoundHandler);
   app.use(globalErrorHandler);
