@@ -351,6 +351,16 @@ adminRouter.get("/orders", async (req, res, next) => {
       const orConds: Record<string, unknown>[] = [{ buyerEmail: new RegExp(escapeRegex(q), "i") }];
       if (ObjectId.isValid(q)) {
         orConds.push({ _id: new ObjectId(q) });
+      } else if (/^[a-f0-9]{4,24}$/i.test(q)) {
+        orConds.push({
+          $expr: {
+            $regexMatch: {
+              input: { $toString: "$_id" },
+              regex: escapeRegex(q),
+              options: "i",
+            },
+          },
+        });
       }
       filter.$or = orConds;
     }
