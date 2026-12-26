@@ -24,11 +24,17 @@ export function createApp() {
     .map((origin) => origin.trim())
     .filter(Boolean);
 
+  const gatewayOrigins = new Set([
+    "null",
+    "https://sandbox.sslcommerz.com",
+    "https://securepay.sslcommerz.com",
+  ]);
+
   app.use(helmet());
   app.use(
     cors({
       origin: (origin, callback) => {
-        if (!origin || allowedOrigins.includes(origin)) {
+        if (!origin || allowedOrigins.includes(origin) || gatewayOrigins.has(origin)) {
           callback(null, true);
           return;
         }

@@ -423,22 +423,22 @@ paymentRouter.post("/sslcommerz/init", verifyToken, async (req, res, next) => {
   }
 });
 
-paymentRouter.post("/sslcommerz/success", async (req, res) => {
+paymentRouter.all("/sslcommerz/success", async (req, res) => {
   const clientOrigin = env.CLIENT_URL.split(",")[0]?.trim() || "http://localhost:3000";
   try {
-    const valId = String(req.body?.val_id ?? "");
-    const tranId = String(req.body?.tran_id ?? "");
-    const orderId = String(req.body?.value_a ?? "");
+    const valId = String(req.body?.val_id ?? req.query?.val_id ?? "");
+    const tranId = String(req.body?.tran_id ?? req.query?.tran_id ?? "");
+    const orderId = String(req.body?.value_a ?? req.query?.value_a ?? "");
 
     if (!valId || !orderId || !ObjectId.isValid(orderId)) {
-      res.redirect(`${clientOrigin}/payment/failed`);
+      res.redirect(303, `${clientOrigin}/payment/failed`);
       return;
     }
 
     const validation = await validateSslCommerzTransaction(valId);
     const status = String(validation.status ?? "");
     if (status !== "VALID" && status !== "VALIDATED") {
-      res.redirect(`${clientOrigin}/payment/failed`);
+      res.redirect(303, `${clientOrigin}/payment/failed`);
       return;
     }
 
@@ -456,11 +456,12 @@ paymentRouter.post("/sslcommerz/success", async (req, res) => {
     });
 
     res.redirect(
+      303,
       `${clientOrigin}/payment/success?gateway=sslcommerz&orderId=${encodeURIComponent(orderId)}`,
     );
   } catch (error) {
     console.error("[SSLCommerzSuccessError]", error);
-    res.redirect(`${clientOrigin}/payment/failed`);
+    res.redirect(303, `${clientOrigin}/payment/failed`);
   }
 });
 
@@ -493,9 +494,9 @@ paymentRouter.post("/sslcommerz/ipn", async (req, res) => {
   }
 });
 
-paymentRouter.post("/sslcommerz/fail", async (req, res) => {
+paymentRouter.all("/sslcommerz/fail", async (req, res) => {
   const clientOrigin = env.CLIENT_URL.split(",")[0]?.trim() || "http://localhost:3000";
-  const orderId = String(req.body?.value_a ?? "");
+  const orderId = String(req.body?.value_a ?? req.query?.value_a ?? "");
   if (orderId && ObjectId.isValid(orderId)) {
     const { orders } = getCollections();
     await orders.updateOne(
@@ -503,12 +504,12 @@ paymentRouter.post("/sslcommerz/fail", async (req, res) => {
       { $set: { paymentStatus: "failed", status: "failed", updatedAt: new Date() } },
     );
   }
-  res.redirect(`${clientOrigin}/payment/failed`);
+  res.redirect(303, `${clientOrigin}/payment/failed`);
 });
 
-paymentRouter.post("/sslcommerz/cancel", async (req, res) => {
+paymentRouter.all("/sslcommerz/cancel", async (req, res) => {
   const clientOrigin = env.CLIENT_URL.split(",")[0]?.trim() || "http://localhost:3000";
-  const orderId = String(req.body?.value_a ?? "");
+  const orderId = String(req.body?.value_a ?? req.query?.value_a ?? "");
   if (orderId && ObjectId.isValid(orderId)) {
     const { orders } = getCollections();
     await orders.updateOne(
@@ -516,5 +517,5 @@ paymentRouter.post("/sslcommerz/cancel", async (req, res) => {
       { $set: { paymentStatus: "cancelled", status: "cancelled", updatedAt: new Date() } },
     );
   }
-  res.redirect(`${clientOrigin}/payment/cancelled`);
+  res.redirect(303, `${clientOrigin}/payment/cancelled`);
 });
