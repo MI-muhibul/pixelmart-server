@@ -60,13 +60,42 @@ productRouter.get("/", async (req, res, next) => {
       req.query as Record<string, unknown>,
     );
 
+    const sortParam = typeof req.query.sort === "string" ? req.query.sort.trim() : "";
+    const isPriceSort = sortParam === "price_asc" || sortParam === "price_desc";
+
     const [items, total] = await Promise.all([
-      products
-        .find(filter, { projection: PUBLIC_PROJECTION })
-        .sort(sort)
-        .skip(skip)
-        .limit(limit)
-        .toArray(),
+      isPriceSort
+        ? products
+            .aggregate([
+              { $match: filter },
+              {
+                $addFields: {
+                  effectivePrice: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $ne: ["$discountPrice", null] },
+                          { $lt: ["$discountPrice", "$price"] },
+                        ],
+                      },
+                      "$discountPrice",
+                      "$price",
+                    ],
+                  },
+                },
+              },
+              { $sort: { effectivePrice: sortParam === "price_asc" ? 1 : -1, createdAt: -1 } },
+              { $skip: skip },
+              { $limit: limit },
+              { $project: { storageKey: 0, effectivePrice: 0 } },
+            ])
+            .toArray()
+        : products
+            .find(filter, { projection: PUBLIC_PROJECTION })
+            .sort(sort)
+            .skip(skip)
+            .limit(limit)
+            .toArray(),
       products.countDocuments(filter),
     ]);
 
