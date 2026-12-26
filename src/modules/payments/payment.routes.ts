@@ -203,6 +203,7 @@ paymentRouter.post("/create-checkout-session", verifyToken, async (req, res, nex
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
       customer_email: req.user!.email,
+      managed_payments: { enabled: false },
       line_items: summary.items.map((item) => ({
         quantity: 1,
         price_data: {
@@ -210,6 +211,7 @@ paymentRouter.post("/create-checkout-session", verifyToken, async (req, res, nex
           unit_amount: Math.round(item.unitPrice * 100),
           product_data: {
             name: item.productName,
+            tax_code: "txcd_10000000",
             ...(item.thumbnail ? { images: [item.thumbnail] } : {}),
           },
         },
