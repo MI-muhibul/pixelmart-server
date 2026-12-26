@@ -91,7 +91,7 @@ export function buildProductCatalogQuery(
   const limitNum = Number(firstString(query.limit));
   const page = Number.isFinite(pageNum) && pageNum >= 1 ? Math.floor(pageNum) : 1;
   const limit =
-    Number.isFinite(limitNum) && limitNum >= 1 ? Math.min(Math.floor(limitNum), 50) : 12;
+    Number.isFinite(limitNum) && limitNum >= 1 ? Math.min(Math.floor(limitNum), 50) : 20;
   const skip = (page - 1) * limit;
 
   return { filter, sort, page, limit, skip };

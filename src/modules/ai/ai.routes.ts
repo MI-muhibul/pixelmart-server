@@ -19,6 +19,85 @@ interface AiResponseShape {
   matches?: AiMatch[];
 }
 
+interface CatalogProductDoc {
+  _id: unknown;
+  name: string;
+  category: string;
+  shortDescription?: string;
+  price: number;
+  discountPrice?: number | null;
+  fileType?: string;
+  tags?: string[];
+  averageRating?: number;
+  totalSales?: number;
+}
+
+function buildLocalRecommendations(query: string, catalog: CatalogProductDoc[]) {
+  const lower = query.toLowerCase();
+  const maxPriceMatch = lower.match(/(?:under|below|less than|<)\s*\$?\s*(\d+)/);
+  const maxPrice = maxPriceMatch ? Number(maxPriceMatch[1]) : null;
+  const stopWords = new Set(["the", "and", "for", "with", "that", "this", "from", "under", "below", "best", "good", "need", "want", "find", "assets", "asset", "digital", "product", "products"]);
+  const tokens = lower
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !stopWords.has(t));
+
+  const scored = catalog.map((p) => {
+    const effectivePrice =
+      p.discountPrice !== null && p.discountPrice !== undefined && p.discountPrice < p.price
+        ? p.discountPrice
+        : p.price;
+    const haystack = [
+      p.name,
+      p.category,
+      p.shortDescription ?? "",
+      p.fileType ?? "",
+      ...(p.tags ?? []),
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    let score = 0;
+    const matchedTokens: string[] = [];
+    for (const token of tokens) {
+      if (haystack.includes(token)) {
+        score += p.name.toLowerCase().includes(token) || p.category.toLowerCase().includes(token) ? 4 : 2;
+        matchedTokens.push(token);
+      }
+    }
+    if (maxPrice !== null) {
+      score += effectivePrice <= maxPrice ? 3 : -4;
+    }
+    score += Number(p.averageRating ?? 0) * 0.3 + Math.min(Number(p.totalSales ?? 0), 50) * 0.05;
+
+    const reasonParts: string[] = [];
+    if (matchedTokens.length > 0) {
+      reasonParts.push(`Matches "${matchedTokens.slice(0, 3).join(", ")}" in ${p.category}`);
+    } else {
+      reasonParts.push(`Top-rated ${p.category} asset (${Number(p.averageRating ?? 0).toFixed(1)}★)`);
+    }
+    if (maxPrice !== null && effectivePrice <= maxPrice) {
+      reasonParts.push(`priced at $${effectivePrice.toFixed(0)} (within your $${maxPrice} budget)`);
+    }
+
+    return {
+      product: p,
+      score,
+      reason: `${reasonParts.join(" and ")}.`,
+    };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored.slice(0, 4).map(({ product, reason }) => ({ product, reason }));
+  return {
+    summary:
+      top.length > 0
+        ? `Top ${top.length} marketplace matches for "${query}":`
+        : "No matching products found for that query.",
+    recommendations: top,
+  };
+}
+
 export const aiRouter = Router();
 
 aiRouter.post("/recommend", async (req, res, next) => {
@@ -29,7 +108,7 @@ aiRouter.post("/recommend", async (req, res, next) => {
     }
 
     const { products } = getCollections();
-    const catalog = await products
+    const catalog = (await products
       .find(
         { status: "approved" },
         {
@@ -40,8 +119,8 @@ aiRouter.post("/recommend", async (req, res, next) => {
         },
       )
       .sort({ totalSales: -1, averageRating: -1 })
-      .limit(40)
-      .toArray();
+      .limit(120)
+      .toArray()) as unknown as CatalogProductDoc[];
 
     if (catalog.length === 0) {
       res.json({
@@ -55,10 +134,11 @@ aiRouter.post("/recommend", async (req, res, next) => {
     }
 
     if (!env.GEMINI_API_KEY) {
-      throw new AppError(
-        503,
-        "AI recommendation service is not configured. Set GEMINI_API_KEY in server environment variables.",
-      );
+      res.json({
+        success: true,
+        data: buildLocalRecommendations(parsed.data.query, catalog),
+      });
+      return;
     }
 
     const compactCatalog = catalog.map((p) => ({
@@ -94,18 +174,23 @@ aiRouter.post("/recommend", async (req, res, next) => {
       });
       rawText = response.text ?? "";
     } catch (aiErr) {
-      console.error("[GeminiError]", aiErr);
-      throw new AppError(
-        502,
-        "AI recommendation service is temporarily unavailable. Please try again shortly.",
-      );
+      console.error("[GeminiError] Falling back to local catalog recommender:", aiErr);
+      res.json({
+        success: true,
+        data: buildLocalRecommendations(parsed.data.query, catalog),
+      });
+      return;
     }
 
     let parsedAi: AiResponseShape = {};
     try {
       parsedAi = JSON.parse(rawText) as AiResponseShape;
     } catch {
-      throw new AppError(502, "Could not parse AI recommendation response.");
+      res.json({
+        success: true,
+        data: buildLocalRecommendations(parsed.data.query, catalog),
+      });
+      return;
     }
 
     const catalogMap = new Map(catalog.map((p) => [String(p._id), p]));
@@ -120,6 +205,14 @@ aiRouter.post("/recommend", async (req, res, next) => {
       })
       .filter((item): item is NonNullable<typeof item> => item !== null)
       .slice(0, 4);
+
+    if (recommendations.length === 0) {
+      res.json({
+        success: true,
+        data: buildLocalRecommendations(parsed.data.query, catalog),
+      });
+      return;
+    }
 
     res.json({
       success: true,

@@ -149,6 +149,61 @@ async function seed() {
     bio: "Product designer.",
   });
 
+  await ensureSeedUser({
+    name: "Nadia Karim",
+    email: "admin2@pixelmart.studio",
+    password: "Admin123!",
+    role: "admin",
+    image: "https://ui-avatars.com/api/?name=Nadia&background=111315&color=FAF9F6",
+    bio: "Marketplace operations admin.",
+  });
+
+  const seller3Id = await ensureSeedUser({
+    name: "Kinetix Labs",
+    email: "seller3@pixelmart.studio",
+    password: "Seller123!",
+    role: "seller",
+    image: "https://ui-avatars.com/api/?name=Kinetix&background=2563EB&color=FFFFFF",
+    bio: "Interactive motion kits, Framer templates, and Next.js storefronts.",
+    verifiedSeller: true,
+  });
+
+  const seller4Id = await ensureSeedUser({
+    name: "Monolith Press",
+    email: "seller4@pixelmart.studio",
+    password: "Seller123!",
+    role: "seller",
+    image: "https://ui-avatars.com/api/?name=Monolith&background=7C3AED&color=FFFFFF",
+    bio: "Technical e-books, architecture guides, and developer playbooks.",
+  });
+
+  await ensureSeedUser({
+    name: "Rafi Ahmed",
+    email: "buyer3@pixelmart.studio",
+    password: "Buyer123!",
+    role: "buyer",
+    image: "https://ui-avatars.com/api/?name=Rafi&background=111315&color=FAF9F6",
+    bio: "Full-stack indie hacker.",
+  });
+
+  await ensureSeedUser({
+    name: "Maya Lin",
+    email: "buyer4@pixelmart.studio",
+    password: "Buyer123!",
+    role: "buyer",
+    image: "https://ui-avatars.com/api/?name=Maya&background=111315&color=FAF9F6",
+    bio: "Product manager & startup founder.",
+  });
+
+  await ensureSeedUser({
+    name: "Omar Faruk",
+    email: "buyer5@pixelmart.studio",
+    password: "Buyer123!",
+    role: "buyer",
+    image: "https://ui-avatars.com/api/?name=Omar&background=111315&color=FAF9F6",
+    bio: "Creative director & UI collector.",
+  });
+
   // 3. Products (6 approved, 1 pending, 1 rejected)
   const existingProductsCount = await products.countDocuments({});
   if (existingProductsCount === 0) {
@@ -529,6 +584,110 @@ async function seed() {
         updatedAt: now,
       },
     ]);
+  }
+
+  // 4. Expand approved catalog to 100 products for multi-page (20/page) pagination testing
+  const approvedCount = await products.countDocuments({ status: "approved" });
+  if (approvedCount < 100) {
+    const needed = 100 - approvedCount;
+    const sellersPool = [
+      { id: seller1Id, name: "Northstar Foundry" },
+      { id: seller2Id, name: "Atelier Vector" },
+      { id: seller3Id, name: "Kinetix Labs" },
+      { id: seller4Id, name: "Monolith Press" },
+    ];
+    const templates = [
+      {
+        category: "Website Templates",
+        fileType: "ZIP",
+        fileSize: "18 MB",
+        thumb: "https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=900&q=80",
+        tags: ["nextjs", "tailwind", "template", "saas"],
+        prefix: "Launchpad Next.js Kit",
+      },
+      {
+        category: "UI Kits",
+        fileType: "FIG",
+        fileSize: "42 MB",
+        thumb: "https://images.unsplash.com/photo-1586717791821-3f44a563fa4c?auto=format&fit=crop&w=900&q=80",
+        tags: ["figma", "design-system", "ui-kit", "tokens"],
+        prefix: "Vanguard Figma System",
+      },
+      {
+        category: "Source Code",
+        fileType: "ZIP",
+        fileSize: "9 MB",
+        thumb: "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=900&q=80",
+        tags: ["typescript", "express", "mongodb", "api"],
+        prefix: "CoreAPI Microservice",
+      },
+      {
+        category: "Graphics",
+        fileType: "PSD",
+        fileSize: "64 MB",
+        thumb: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=900&q=80",
+        tags: ["graphics", "illustrations", "vectors", "3d"],
+        prefix: "Chroma Abstract Pack",
+      },
+      {
+        category: "E-Books",
+        fileType: "PDF",
+        fileSize: "12 MB",
+        thumb: "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?auto=format&fit=crop&w=900&q=80",
+        tags: ["ebook", "architecture", "engineering", "guide"],
+        prefix: "Systems Engineering Playbook",
+      },
+      {
+        category: "Presentations",
+        fileType: "PPTX",
+        fileSize: "28 MB",
+        thumb: "https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=900&q=80",
+        tags: ["pitch-deck", "slides", "startup", "keynote"],
+        prefix: "Venture Deck Studio",
+      },
+    ];
+
+    const extraDocs = [];
+    const baseTime = Date.now() - 1000 * 60 * 60 * 24;
+    for (let i = 0; i < needed; i++) {
+      const tpl = templates[i % templates.length];
+      const seller = sellersPool[i % sellersPool.length];
+      const edition = Math.floor(i / templates.length) + 1;
+      const price = 14 + ((i * 7) % 115);
+      const hasDiscount = i % 3 === 0 && price > 22;
+      const discountPrice = hasDiscount ? Math.max(9, price - 10) : null;
+      const rating = Number((3.9 + ((i % 12) * 0.1)).toFixed(1));
+      const createdAt = new Date(baseTime - i * 1000 * 60 * 35);
+
+      extraDocs.push({
+        name: `${tpl.prefix} v${edition}.${i % 4}`,
+        category: tpl.category,
+        shortDescription: `Production-ready ${tpl.category.toLowerCase()} edition ${edition} crafted for modern product teams.`,
+        description: `Production-ready ${tpl.category.toLowerCase()} edition ${edition} crafted for modern product teams.`,
+        fullDescription: `Built by ${seller.name} for fast shipping. Includes organized source files (${tpl.fileType}), responsive layouts, commercial license, and lifetime updates.`,
+        thumbnail: tpl.thumb,
+        previewImages: [tpl.thumb],
+        price,
+        discountPrice,
+        tags: [...tpl.tags, `v${edition}`],
+        fileType: tpl.fileType,
+        fileSize: tpl.fileSize,
+        storageKey: "sample-asset.txt",
+        sellerId: seller.id,
+        sellerName: seller.name,
+        status: "approved",
+        rejectionReason: null,
+        totalSales: (i * 5) % 48,
+        averageRating: Math.min(5, rating),
+        reviewCount: 1 + (i % 9),
+        isFeatured: false,
+        createdAt,
+        updatedAt: createdAt,
+      });
+    }
+
+    await products.insertMany(extraDocs);
+    console.log(`Inserted ${extraDocs.length} additional approved products (total approved: 100).`);
   }
 
   console.log("Seed completed successfully!");
