@@ -40,6 +40,57 @@ async function completePaidOrder(params: {
   const { orders, payments, products } = getCollections();
   const orderObjectId = new ObjectId(params.orderId);
 
+  const existingOrder = await orders.findOne({ _id: orderObjectId });
+  if (!existingOrder) {
+    throw new AppError(404, "Order record not found.");
+  }
+
+  if (existingOrder.paymentStatus === "refund_required") {
+    return { unavailable: true as const, order: existingOrder, payment: null };
+  }
+
+  if (existingOrder.paymentStatus !== "paid") {
+    const items = Array.isArray(existingOrder.items) ? existingOrder.items : [];
+    const rawIds = items.map((item) => String(item.productId));
+    const uniqueRawIds = Array.from(new Set(rawIds));
+    const validObjectIds = uniqueRawIds
+      .filter((id) => ObjectId.isValid(id))
+      .map((id) => new ObjectId(id));
+
+    const approvedCount =
+      validObjectIds.length > 0
+        ? await products.countDocuments({
+            _id: { $in: validObjectIds },
+            status: "approved",
+          })
+        : 0;
+
+    if (
+      rawIds.length === 0 ||
+      validObjectIds.length !== uniqueRawIds.length ||
+      approvedCount !== validObjectIds.length
+    ) {
+      const cancelledOrder = await orders.findOneAndUpdate(
+        { _id: orderObjectId, paymentStatus: { $ne: "paid" } },
+        {
+          $set: {
+            paymentStatus: "refund_required",
+            status: "cancelled",
+            cancellationReason: "One or more products became unavailable during checkout.",
+            updatedAt: new Date(),
+          },
+        },
+        { returnDocument: "after" },
+      );
+
+      return {
+        unavailable: true as const,
+        order: cancelledOrder ?? existingOrder,
+        payment: null,
+      };
+    }
+  }
+
   const transitioned = await orders.findOneAndUpdate(
     { _id: orderObjectId, paymentStatus: { $ne: "paid" } },
     {
@@ -100,7 +151,7 @@ async function completePaidOrder(params: {
     { projection: { gatewayDetails: 0 } },
   );
 
-  return { order: orderDoc, payment };
+  return { unavailable: false as const, order: orderDoc, payment };
 }
 
 export async function stripeWebhookHandler(req: Request, res: Response): Promise<void> {
@@ -277,6 +328,10 @@ paymentRouter.post("/verify", verifyToken, async (req, res, next) => {
       },
     });
 
+    if (verified.unavailable) {
+      throw new AppError(409, "One or more products became unavailable during checkout.");
+    }
+
     res.json({
       success: true,
       message: "Payment verified successfully.",
@@ -444,7 +499,7 @@ paymentRouter.all("/sslcommerz/success", async (req, res) => {
       return;
     }
 
-    await completePaidOrder({
+    const verified = await completePaidOrder({
       orderId,
       transactionId: tranId || String(validation.tran_id ?? valId),
       gateway: "sslcommerz",
@@ -456,6 +511,11 @@ paymentRouter.all("/sslcommerz/success", async (req, res) => {
         bankTranId: validation.bank_tran_id ?? null,
       },
     });
+
+    if (verified.unavailable) {
+      res.redirect(303, `${clientOrigin}/payment/failed?reason=product_unavailable`);
+      return;
+    }
 
     res.redirect(
       303,

@@ -83,6 +83,10 @@ adminRouter.patch("/users/:id/role", async (req, res, next) => {
       throw new AppError(404, "User not found.");
     }
 
+    if (String(target.id ?? target._id) === String(req.user!.id)) {
+      throw new AppError(400, "You cannot modify your own Admin role or block your own account.");
+    }
+
     const activeAdminCount = await user.countDocuments({
       role: "admin",
       status: { $ne: "blocked" },
@@ -119,6 +123,10 @@ adminRouter.patch("/users/:id/status", async (req, res, next) => {
     const target = await user.findOne(userIdFilter(String(req.params.id)));
     if (!target) {
       throw new AppError(404, "User not found.");
+    }
+
+    if (String(target.id ?? target._id) === String(req.user!.id)) {
+      throw new AppError(400, "You cannot modify your own Admin role or block your own account.");
     }
 
     const activeAdminCount = await user.countDocuments({

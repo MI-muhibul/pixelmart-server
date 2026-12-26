@@ -250,7 +250,10 @@ productRouter.get("/seller/mine", verifyToken, verifySeller, async (req, res, ne
       filter.status = statusFilter;
     }
 
-    const items = await products.find(filter).sort({ createdAt: -1 }).toArray();
+    const items = await products
+      .find(filter, { projection: PUBLIC_PROJECTION })
+      .sort({ createdAt: -1 })
+      .toArray();
     res.json({ success: true, data: items });
   } catch (error) {
     next(error);
@@ -347,6 +350,20 @@ productRouter.patch("/:id", verifyToken, verifySeller, async (req, res, next) =>
     const parsed = updateProductSchema.safeParse(req.body);
     if (!parsed.success) {
       throw new AppError(400, "Invalid product update payload.", parsed.error.flatten());
+    }
+
+    const effectivePrice = Number(parsed.data.price ?? existing.price);
+    const effectiveDiscount =
+      parsed.data.discountPrice !== undefined ? parsed.data.discountPrice : existing.discountPrice;
+
+    if (effectiveDiscount !== null && effectiveDiscount !== undefined) {
+      const discountNum = Number(effectiveDiscount);
+      if (discountNum <= 0) {
+        throw new AppError(400, "Discount price must be greater than 0.");
+      }
+      if (discountNum >= effectivePrice) {
+        throw new AppError(400, "Discount price must be lower than regular price.");
+      }
     }
 
     const updates: Record<string, unknown> = {

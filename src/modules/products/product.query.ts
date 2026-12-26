@@ -57,7 +57,21 @@ export function buildProductCatalogQuery(
     if (!Number.isNaN(minPrice) && minPrice >= 0) priceCond.$gte = minPrice;
     if (!Number.isNaN(maxPrice) && maxPrice >= 0) priceCond.$lte = maxPrice;
     if (Object.keys(priceCond).length > 0) {
-      filter.price = priceCond;
+      const priceOr = [
+        { $and: [{ discountPrice: { $ne: null } }, { discountPrice: priceCond }] },
+        {
+          $and: [
+            { $or: [{ discountPrice: null }, { discountPrice: { $exists: false } }] },
+            { price: priceCond },
+          ],
+        },
+      ];
+      if (filter.$or) {
+        filter.$and = [{ $or: filter.$or }, { $or: priceOr }];
+        delete filter.$or;
+      } else {
+        filter.$or = priceOr;
+      }
     }
   }
 
