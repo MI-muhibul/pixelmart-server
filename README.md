@@ -8,12 +8,13 @@ Express 5 + TypeScript + MongoDB modular backend for **PixelMart**, a multi-vend
 
 ## Key Features
 - **Authentication & RBAC (Better Auth + JWT):** Email/password and Google OAuth mounted at `/api/auth/*splat` with MongoDB adapter, JWT plugin, `verifyToken`, `verifyAdmin`, `verifySeller`, `verifyBuyer`, ownership checks, and blocked-user enforcement.
-- **Server-Side Search, Filter, Sort & Pagination:** `GET /api/products` combines keyword search (`name`, `description`, `tags`), `category`, `minPrice`/`maxPrice`, `rating`, `fileType`, sorting (`recent`, `popular`, `price_asc`, `price_desc`), and pagination metadata.
-- **Private Digital Asset Storage & Delivery:** Seller uploads saved to `private_uploads/` with `storageKey` hidden from public projections; downloads unlocked only for verified paid orders (`GET /api/orders/:orderId/download/:productId`).
-- **Stripe Checkout & 10%/90% Split:** Server-side order financial calculation, Stripe Checkout session creation, `/api/payments/verify`, and raw-body `/api/payments/webhook`.
+- **Server-Side Search, Filter, Sort & Pagination:** `GET /api/products` combines keyword search (`name`, `description`, `tags`), `category`, `minPrice`/`maxPrice`, `rating`, `fileType`, effective-price sorting (`recent`, `popular`, `price_asc`, `price_desc`), and 20/page default pagination metadata across 100 seeded approved products.
+- **Private Digital Asset Storage & Delivery:** Seller uploads saved to `private_uploads/` (`/tmp/private_uploads` on Vercel) with `storageKey` hidden from public projections; downloads unlocked only for verified paid orders (`GET /api/orders/:orderId/download/:productId`).
+- **Stripe & SSLCommerz Checkout + 10%/90% Split:** Server-side order financial calculation, Stripe Checkout & SSLCommerz session creation, `/api/payments/verify`, SSLCommerz callbacks, and raw-body `/api/payments/webhook`.
 - **MongoDB Aggregation Pipelines & Indexes:** Dedicated aggregation pipelines for Buyer, Seller, and Admin dashboard KPIs and charts (`/api/stats/*`), plus compound & text indexes.
-- **Gemini AI Recommendations:** `POST /api/ai/recommend` grounds Gemini 2.5 Flash on the live approved MongoDB catalog.
+- **AI Product Recommendations:** `POST /api/ai/recommend` grounds Gemini 2.5 Flash on the live approved MongoDB catalog, with automatic catalog-scored fallback when `GEMINI_API_KEY` is unset.
 - **Optional Differentiators:** Embedded Wishlist (`user.wishlist`) and Seller Verification (`user.sellerVerification`) without extra collections.
+- **Demo Accounts:** `admin@pixelmart.studio` / `admin2@pixelmart.studio` (`Admin123!`), `seller1..4@pixelmart.studio` (`Seller123!`), `buyer1..5@pixelmart.studio` (`Buyer123!`).
 
 ## Challenge 4: How Better Auth Authentication is Verified by Express
 1. Better Auth is mounted on Express at `/api/auth/*splat` using `mongodbAdapter(getDb())` and the `jwt()` + `bearer()` plugins.
