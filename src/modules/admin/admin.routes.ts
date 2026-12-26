@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getCollections } from "../../config/db.js";
 import { verifyAdmin, verifyToken } from "../../middlewares/auth.js";
 import { AppError } from "../../middlewares/errorHandler.js";
+import { getCouponsList, saveCouponsList, type CouponRecord } from "../payments/coupon.utils.js";
 import { recalculateProductRating } from "../reviews/review.routes.js";
 import { canModifyAdminAccount, validateRejectionReason } from "./admin.guards.js";
 
@@ -568,6 +569,87 @@ adminRouter.patch("/seller-verifications/:id", async (req, res, next) => {
       },
     );
     res.json({ success: true, message: "Seller verification approved." });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// 8. Coupon Management (Optional 3 — embedded in categories system config doc)
+const createCouponSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(3)
+    .max(30)
+    .regex(/^[A-Za-z0-9_-]+$/, "Code may contain letters, numbers, - and _ only."),
+  discountType: z.enum(["percent", "fixed"]),
+  discountValue: z.coerce.number().positive(),
+  minOrderAmount: z.coerce.number().nonnegative().optional().default(0),
+  usageLimit: z.coerce.number().int().positive().optional().default(100),
+  expiresAt: z.string().min(1),
+});
+
+adminRouter.get("/coupons", async (_req, res, next) => {
+  try {
+    const coupons = await getCouponsList();
+    res.json({ success: true, data: coupons });
+  } catch (error) {
+    next(error);
+  }
+});
+
+adminRouter.post("/coupons", async (req, res, next) => {
+  try {
+    const parsed = createCouponSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(400, "Invalid coupon payload.", parsed.error.flatten());
+    }
+
+    const { discountType, discountValue, minOrderAmount, usageLimit, expiresAt } = parsed.data;
+    if (discountType === "percent" && discountValue > 90) {
+      throw new AppError(400, "Percentage discount cannot exceed 90%.");
+    }
+    const expDate = new Date(expiresAt);
+    if (Number.isNaN(expDate.getTime()) || expDate.getTime() <= Date.now()) {
+      throw new AppError(400, "Expiry date must be in the future.");
+    }
+
+    const code = parsed.data.code.toUpperCase();
+    const coupons = await getCouponsList();
+    if (coupons.some((c) => c.code.toUpperCase() === code)) {
+      throw new AppError(409, `Coupon code ${code} already exists.`);
+    }
+
+    const newCoupon: CouponRecord = {
+      code,
+      discountType,
+      discountValue,
+      minOrderAmount,
+      usageLimit,
+      usedCount: 0,
+      usedBy: [],
+      expiresAt: expDate.toISOString(),
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    };
+
+    await saveCouponsList([newCoupon, ...coupons]);
+    res.status(201).json({ success: true, data: newCoupon });
+  } catch (error) {
+    next(error);
+  }
+});
+
+adminRouter.delete("/coupons/:code", async (req, res, next) => {
+  try {
+    const code = String(req.params.code).trim().toUpperCase();
+    const coupons = await getCouponsList();
+    const nextCoupons = coupons.filter((c) => c.code.toUpperCase() !== code);
+    if (nextCoupons.length === coupons.length) {
+      throw new AppError(404, "Coupon not found.");
+    }
+    await saveCouponsList(nextCoupons);
+    res.json({ success: true, message: `Coupon ${code} deleted.` });
   } catch (error) {
     next(error);
   }

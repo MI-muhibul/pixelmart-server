@@ -26,7 +26,9 @@ const createProductSchema = z.object({
   storageKey: z.string().trim().min(1).optional(),
 });
 
-const updateProductSchema = createProductSchema.partial();
+const updateProductSchema = createProductSchema.partial().extend({
+  updateNote: z.string().trim().max(300).optional(),
+});
 
 function parseStringArray(raw: unknown): string[] {
   if (Array.isArray(raw)) {
@@ -366,15 +368,17 @@ productRouter.patch("/:id", verifyToken, verifySeller, async (req, res, next) =>
       }
     }
 
+    const { updateNote, ...productFields } = parsed.data;
+    const now = new Date();
     const updates: Record<string, unknown> = {
-      ...parsed.data,
-      updatedAt: new Date(),
+      ...productFields,
+      updatedAt: now,
     };
-    if (parsed.data.shortDescription) {
-      updates.description = parsed.data.shortDescription;
+    if (productFields.shortDescription) {
+      updates.description = productFields.shortDescription;
     }
-    if (parsed.data.fileType) {
-      updates.fileType = parsed.data.fileType.toUpperCase();
+    if (productFields.fileType) {
+      updates.fileType = productFields.fileType.toUpperCase();
     }
 
     // Major edits on an approved product return it to pending for re-approval.
@@ -385,9 +389,33 @@ productRouter.patch("/:id", verifyToken, verifySeller, async (req, res, next) =>
       updates.rejectionReason = null;
     }
 
+    // Optional 5: Track meaningful product updates for Buyer notifications
+    const meaningfulUpdate =
+      Boolean(updateNote) ||
+      hasMajorChange ||
+      "shortDescription" in productFields ||
+      "discountPrice" in productFields;
+
+    if (meaningfulUpdate) {
+      updates.latestUpdate = {
+        note: updateNote || "Product details or files updated by creator.",
+        updatedAt: now,
+      };
+    }
+
+    const updateDoc: Record<string, unknown> = { $set: updates };
+    if (meaningfulUpdate) {
+      updateDoc.$push = {
+        updateHistory: {
+          $each: [updates.latestUpdate],
+          $slice: -10,
+        },
+      };
+    }
+
     const updated = await products.findOneAndUpdate(
       { _id: new ObjectId(id) },
-      { $set: updates },
+      updateDoc,
       { returnDocument: "after", projection: PUBLIC_PROJECTION },
     );
 

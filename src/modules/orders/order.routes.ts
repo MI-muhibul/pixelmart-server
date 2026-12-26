@@ -11,12 +11,56 @@ export const orderRouter = Router();
 
 orderRouter.get("/mine", verifyToken, async (req, res, next) => {
   try {
-    const { orders } = getCollections();
+    const { orders, products } = getCollections();
     const list = await orders
       .find({ buyerId: req.user!.id })
       .sort({ createdAt: -1 })
       .toArray();
-    res.json({ success: true, data: list });
+
+    const productIds = Array.from(
+      new Set(
+        list.flatMap((o) =>
+          Array.isArray(o.items) ? o.items.map((i) => String(i.productId)) : [],
+        ),
+      ),
+    ).filter((id) => ObjectId.isValid(id));
+
+    const productUpdates = new Map<string, { note: string; updatedAt: Date }>();
+    if (productIds.length > 0) {
+      const prodDocs = await products
+        .find(
+          { _id: { $in: productIds.map((id) => new ObjectId(id)) }, latestUpdate: { $ne: null } },
+          { projection: { latestUpdate: 1 } },
+        )
+        .toArray();
+      for (const p of prodDocs) {
+        if (p.latestUpdate?.updatedAt && p.latestUpdate?.note) {
+          productUpdates.set(String(p._id), {
+            note: String(p.latestUpdate.note),
+            updatedAt: new Date(p.latestUpdate.updatedAt),
+          });
+        }
+      }
+    }
+
+    const enriched = list.map((order) => {
+      if (order.paymentStatus !== "paid" || !Array.isArray(order.items)) {
+        return order;
+      }
+      const orderTime = new Date(order.createdAt).getTime();
+      return {
+        ...order,
+        items: order.items.map((item) => {
+          const upd = productUpdates.get(String(item.productId));
+          if (upd && upd.updatedAt.getTime() > orderTime) {
+            return { ...item, productUpdate: upd };
+          }
+          return item;
+        }),
+      };
+    });
+
+    res.json({ success: true, data: enriched });
   } catch (error) {
     next(error);
   }

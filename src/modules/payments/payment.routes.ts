@@ -7,9 +7,11 @@ import { env } from "../../config/env.js";
 import { verifyToken } from "../../middlewares/auth.js";
 import { AppError } from "../../middlewares/errorHandler.js";
 import { calculateOrderFinancials, type PricedProductInput } from "../orders/order.utils.js";
+import { markCouponUsed, validateCouponForBuyer } from "./coupon.utils.js";
 
 const createCheckoutSchema = z.object({
   productIds: z.array(z.string().min(1)).min(1, "Select at least one product"),
+  couponCode: z.string().trim().max(30).optional(),
 });
 
 const verifyPaymentSchema = z.object({
@@ -125,6 +127,11 @@ async function completePaidOrder(params: {
       );
     }
 
+    await markCouponUsed(
+      typeof orderDoc.couponCode === "string" ? orderDoc.couponCode : null,
+      String(orderDoc.buyerId),
+    );
+
     await payments.updateOne(
       { transactionId: params.transactionId },
       {
@@ -226,6 +233,20 @@ paymentRouter.post("/create-checkout-session", verifyToken, async (req, res, nex
     }
 
     const summary = calculateOrderFinancials(productDocs as unknown as PricedProductInput[]);
+    let couponDiscount = 0;
+    let appliedCouponCode: string | null = null;
+    if (parsed.data.couponCode) {
+      const coupon = await validateCouponForBuyer({
+        code: parsed.data.couponCode,
+        amount: summary.finalAmount,
+        buyerId: req.user!.id,
+      });
+      couponDiscount = coupon.couponDiscount;
+      appliedCouponCode = coupon.code;
+    }
+
+    const payableTotal = Number(Math.max(1, summary.finalAmount - couponDiscount).toFixed(2));
+    const totalDiscount = Number((summary.discountTotal + couponDiscount).toFixed(2));
     const now = new Date();
 
     const orderDoc = {
@@ -234,8 +255,10 @@ paymentRouter.post("/create-checkout-session", verifyToken, async (req, res, nex
       buyerEmail: req.user!.email,
       items: summary.items,
       subtotal: summary.subtotal,
-      discountTotal: summary.discountTotal,
-      totalAmount: summary.finalAmount,
+      discountTotal: totalDiscount,
+      couponCode: appliedCouponCode,
+      couponDiscount,
+      totalAmount: payableTotal,
       paymentStatus: "pending",
       status: "pending",
       gateway: "stripe",
@@ -251,22 +274,33 @@ paymentRouter.post("/create-checkout-session", verifyToken, async (req, res, nex
     const stripe = getStripeClient();
     const clientOrigin = env.CLIENT_URL.split(",")[0]?.trim() || "http://localhost:3000";
 
+    const ratio = summary.finalAmount > 0 ? payableTotal / summary.finalAmount : 1;
+    const targetCents = Math.round(payableTotal * 100);
+    let allocatedCents = 0;
+
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
       customer_email: req.user!.email,
       managed_payments: { enabled: false },
-      line_items: summary.items.map((item) => ({
-        quantity: 1,
-        price_data: {
-          currency: "usd",
-          unit_amount: Math.round(item.unitPrice * 100),
-          product_data: {
-            name: item.productName,
-            tax_code: "txcd_10000000",
-            ...(item.thumbnail ? { images: [item.thumbnail] } : {}),
+      line_items: summary.items.map((item, idx) => {
+        const isLast = idx === summary.items.length - 1;
+        const unitCents = isLast
+          ? Math.max(50, targetCents - allocatedCents)
+          : Math.max(50, Math.round(item.unitPrice * 100 * ratio));
+        allocatedCents += unitCents;
+        return {
+          quantity: 1,
+          price_data: {
+            currency: "usd",
+            unit_amount: unitCents,
+            product_data: {
+              name: item.productName,
+              tax_code: "txcd_10000000",
+              ...(item.thumbnail ? { images: [item.thumbnail] } : {}),
+            },
           },
-        },
-      })),
+        };
+      }),
       metadata: {
         orderId,
         buyerId: req.user!.id,
@@ -342,6 +376,42 @@ paymentRouter.post("/verify", verifyToken, async (req, res, next) => {
   }
 });
 
+paymentRouter.post("/validate-coupon", verifyToken, async (req, res, next) => {
+  try {
+    const parsed = z
+      .object({
+        code: z.string().trim().min(1),
+        productIds: z.array(z.string().min(1)).min(1),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(400, "Coupon code and selected products are required.");
+    }
+
+    const uniqueIds = Array.from(new Set(parsed.data.productIds)).filter((id) =>
+      ObjectId.isValid(id),
+    );
+    const { products } = getCollections();
+    const productDocs = await products
+      .find({ _id: { $in: uniqueIds.map((id) => new ObjectId(id)) }, status: "approved" })
+      .toArray();
+    if (productDocs.length === 0) {
+      throw new AppError(400, "No eligible products in cart.");
+    }
+
+    const summary = calculateOrderFinancials(productDocs as unknown as PricedProductInput[]);
+    const result = await validateCouponForBuyer({
+      code: parsed.data.code,
+      amount: summary.finalAmount,
+      buyerId: req.user!.id,
+    });
+
+    res.json({ success: true, data: result });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // SSLCommerz Payment Gateway (Init, Validation, Success, Fail, Cancel, IPN)
 function getSslCommerzBaseUrl(): string {
   return env.SSLCOMMERZ_IS_LIVE === "true"
@@ -401,6 +471,20 @@ paymentRouter.post("/sslcommerz/init", verifyToken, async (req, res, next) => {
     }
 
     const summary = calculateOrderFinancials(productDocs as unknown as PricedProductInput[]);
+    let couponDiscount = 0;
+    let appliedCouponCode: string | null = null;
+    if (parsed.data.couponCode) {
+      const coupon = await validateCouponForBuyer({
+        code: parsed.data.couponCode,
+        amount: summary.finalAmount,
+        buyerId: req.user!.id,
+      });
+      couponDiscount = coupon.couponDiscount;
+      appliedCouponCode = coupon.code;
+    }
+
+    const payableTotal = Number(Math.max(1, summary.finalAmount - couponDiscount).toFixed(2));
+    const totalDiscount = Number((summary.discountTotal + couponDiscount).toFixed(2));
     const now = new Date();
     const orderObjectId = new ObjectId();
     const orderId = String(orderObjectId);
@@ -413,8 +497,10 @@ paymentRouter.post("/sslcommerz/init", verifyToken, async (req, res, next) => {
       buyerEmail: req.user!.email,
       items: summary.items,
       subtotal: summary.subtotal,
-      discountTotal: summary.discountTotal,
-      totalAmount: summary.finalAmount,
+      discountTotal: totalDiscount,
+      couponCode: appliedCouponCode,
+      couponDiscount,
+      totalAmount: payableTotal,
       paymentStatus: "pending",
       status: "pending",
       gateway: "sslcommerz",
@@ -428,7 +514,7 @@ paymentRouter.post("/sslcommerz/init", verifyToken, async (req, res, next) => {
     const formBody = new URLSearchParams({
       store_id: env.SSLCOMMERZ_STORE_ID,
       store_passwd: env.SSLCOMMERZ_STORE_PASSWORD,
-      total_amount: String(summary.finalAmount),
+      total_amount: String(payableTotal),
       currency: "USD",
       tran_id: tranId,
       success_url: `${serverBase}/api/payments/sslcommerz/success`,

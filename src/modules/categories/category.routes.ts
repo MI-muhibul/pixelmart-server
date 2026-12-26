@@ -28,7 +28,9 @@ categoryRouter.get("/", async (req, res, next) => {
   try {
     const { categories } = getCollections();
     const includeAll = req.query.all === "true";
-    const filter = includeAll ? {} : { isActive: true };
+    const filter = includeAll
+      ? { isSystemConfig: { $ne: true } }
+      : { isActive: true, isSystemConfig: { $ne: true } };
     const list = await categories.find(filter).sort({ name: 1 }).toArray();
     res.json({ success: true, data: list });
   } catch (error) {

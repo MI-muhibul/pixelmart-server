@@ -690,6 +690,46 @@ async function seed() {
     console.log(`Inserted ${extraDocs.length} additional approved products (total approved: 100).`);
   }
 
+  // 5. Optional 3 & 5 seed: default coupon PIXEL15 + sample product update notification
+  const existingCouponsDoc = await categories.findOne({ slug: "__platform_coupons__" });
+  if (!existingCouponsDoc) {
+    await categories.insertOne({
+      name: "Platform Coupons Config",
+      slug: "__platform_coupons__",
+      description: "Embedded coupon configuration",
+      isActive: false,
+      isSystemConfig: true,
+      coupons: [
+        {
+          code: "PIXEL15",
+          discountType: "percent",
+          discountValue: 15,
+          minOrderAmount: 10,
+          usageLimit: 100,
+          usedCount: 0,
+          usedBy: [],
+          expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
+          isActive: true,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+  }
+
+  await products.updateOne(
+    { name: "Foundry Next.js 16 SaaS Starter" },
+    {
+      $set: {
+        latestUpdate: {
+          note: "v1.2: Added Next.js 16 Turbopack presets & updated Tailwind tokens.",
+          updatedAt: new Date(Date.now() + 60_000),
+        },
+      },
+    },
+  );
+
   console.log("Seed completed successfully!");
   console.log("Demo Credentials:");
   console.log("  Admin:  admin@pixelmart.studio / Admin123!");
